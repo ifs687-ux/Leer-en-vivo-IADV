@@ -1,0 +1,374 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { SafeAreaView, View, Text, TextInput, TouchableOpacity, ScrollView, Alert, FlatList } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+
+/**
+ * Leer en Vivo — Expo React Native (APK Ready)
+ * -------------------------------------------------------------
+ * • Flujo: Setup → Pre → Read → Post → Results → Dashboard
+ * • Temas incluidos: Misiones, Cultura general, Ciencia/ambiente, Historia argentina
+ * • Métricas: tiempo, WPM, cobertura, autoevaluación
+ * • Persistencia: AsyncStorage (clave: rn_leer_sessions)
+ * • Sin dependencias de navegación: fsm por estado local
+ * • ASR: placeholder opcional. Ver notas al final del archivo.
+ */
+
+// ---- Utilidades -----------------------------------------------------------
+const theme = {
+  bg: "#f7f9fc",
+  card: "#ffffff",
+  ink: "#0f172a",
+  mut: "#64748b",
+  primary: "#4f46e5",
+  danger: "#e11d48",
+  border: "#e5e7eb",
+};
+
+const catalog = {
+  "Misiones": [
+    { title: "Cataratas del Iguazú", text: "Las Cataratas del Iguazú forman un sistema de saltos de agua en medio de la selva misionera. Están protegidas por el Parque Nacional Iguazú y son un ícono natural por su caudal y la biodiversidad que las rodea." },
+    { title: "Selva misionera y tierra colorada", text: "La selva paranaense de Misiones alberga cientos de especies de flora y fauna. El suelo rojizo, rico en hierro, y el clima húmedo favorecen la densidad del monte y los cursos de agua." },
+    { title: "Reducciones jesuíticas de San Ignacio", text: "En San Ignacio se conservan ruinas de antiguas misiones jesuíticas, con templos, talleres y viviendas que muestran el encuentro entre culturas guaraní y europea." },
+    { title: "Ruta de la Yerba Mate", text: "La yerba mate es parte de la identidad regional. En la Ruta de la Yerba Mate se visitan plantaciones, secaderos y molinos para conocer la cosecha, el secado, la molienda y las costumbres ligadas al mate." },
+    { title: "Saltos del Moconá", text: "Los Saltos del Moconá son cascadas longitudinales que corren en paralelo al curso del río, creando un paisaje particular cuando el caudal lo permite." },
+    { title: "Pueblos mbya guaraní", text: "Los mbya guaraní habitan diversas comunidades en Misiones. Conservan su lengua, saberes del monte y prácticas comunitarias con un fuerte vínculo con la naturaleza." },
+  ],
+  "Cultura general": [
+    { title: "Historia del mate", text: "El mate es una infusión preparada con hojas de yerba mate. Se comparte en ronda, simboliza encuentro y tiene distintas formas de preparación según la región." },
+    { title: "Sistema solar", text: "El sistema solar está formado por el Sol, ocho planetas y otros cuerpos como satélites, asteroides y cometas. La Tierra es el tercer planeta y alberga vida." },
+    { title: "Internet segura", text: "Para navegar de forma segura conviene usar contraseñas fuertes, activar la verificación en dos pasos y no compartir datos sensibles en sitios desconocidos." },
+    { title: "Hábitos saludables", text: "Dormir bien, realizar actividad física regular y mantener una alimentación variada son pilares de la salud. También es clave el descanso y el disfrute." },
+    { title: "Grandes inventos", text: "La imprenta, la electricidad y la computadora transformaron la comunicación y el trabajo. Comprender su historia ayuda a valorar la innovación." },
+  ],
+  "Ciencia y ambiente": [
+    { title: "La célula", text: "La célula es la unidad básica de los seres vivos. Posee membrana, citoplasma y material genético. Puede ser procariota o eucariota." },
+    { title: "Energías renovables", text: "Las energías renovables provienen de fuentes que se regeneran, como el sol, el viento y el agua. Ayudan a reducir emisiones y cuidar el ambiente." },
+    { title: "Ciclo del agua", text: "El agua circula en un ciclo continuo: evaporación, condensación, precipitación y escorrentía. Este proceso sostiene ecosistemas y actividades humanas." },
+  ],
+  "Historia argentina": [
+    { title: "Belgrano y la bandera", text: "Manuel Belgrano impulsó la creación de la bandera. Su trabajo como militar y funcionario estuvo guiado por ideas de educación y progreso." },
+    { title: "San Martín y los Andes", text: "José de San Martín lideró el cruce de los Andes para liberar Chile y Perú. La campaña combinó estrategia, organización y apoyo de los pueblos." },
+  ],
+};
+
+function stripAccents(str = "") {
+  return str
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9ñáéíóúü\s]/gi, " ");
+}
+const wordCount = (s) => stripAccents(s).trim().split(/\s+/).filter(Boolean).length;
+const coverage = (ref, hyp) => {
+  const R = stripAccents(ref).split(/\s+/).filter(Boolean);
+  const H = new Set(stripAccents(hyp).split(/\s+/).filter(Boolean));
+  if (!R.length) return 0;
+  return R.filter((w) => H.has(w)).length / R.length;
+};
+const wpm = (words, seconds) => (seconds ? words / (seconds / 60) : 0);
+const nowISO = () => new Date().toISOString();
+
+const STORAGE_KEY = "rn_leer_sessions";
+const saveSession = async (s) => {
+  const prev = await AsyncStorage.getItem(STORAGE_KEY);
+  const list = prev ? JSON.parse(prev) : [];
+  list.unshift(s);
+  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+};
+const loadSessions = async () => {
+  const prev = await AsyncStorage.getItem(STORAGE_KEY);
+  return prev ? JSON.parse(prev) : [];
+};
+
+// ---- Componentes base ----------------------------------------------------
+const Card = ({ children, style }) => (
+  <View style={[{ backgroundColor: theme.card, borderRadius: 16, padding: 16, shadowColor: "#000", shadowOpacity: 0.05, shadowRadius: 8, borderWidth: 1, borderColor: theme.border }, style]}>
+    {children}
+  </View>
+);
+const Title = ({ children }) => (
+  <Text style={{ fontSize: 18, fontWeight: "700", color: theme.ink }}>{children}</Text>
+);
+const Button = ({ children, onPress, tone = "primary", disabled }) => (
+  <TouchableOpacity onPress={onPress} disabled={disabled} style={{ backgroundColor: tone === "danger" ? theme.danger : theme.primary, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 12, opacity: disabled ? 0.5 : 1 }}>
+    <Text style={{ color: "#fff", fontWeight: "600", textAlign: "center" }}>{children}</Text>
+  </TouchableOpacity>
+);
+const Input = (props) => (
+  <TextInput {...props} style={[{ borderWidth: 1, borderColor: theme.border, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, color: theme.ink }, props.style]} />
+);
+const Row = ({ children, style }) => (
+  <View style={[{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }, style]}>{children}</View>
+);
+
+// ---- App -----------------------------------------------------------------
+export default function App() {
+  const cats = Object.keys(catalog);
+  const [phase, setPhase] = useState("setup");
+  const [student, setStudent] = useState("");
+  const [course, setCourse] = useState("");
+  const [topic, setTopic] = useState(catalog[cats[0]][0].title);
+  const [cat, setCat] = useState(cats[0]);
+  const [idx, setIdx] = useState(0);
+  const [text, setText] = useState(catalog[cats[0]][0].text);
+
+  const [reading, setReading] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [transcript, setTranscript] = useState("");
+  const [chat, setChat] = useState([]);
+  const [selfRating, setSelfRating] = useState(3);
+  const [notes, setNotes] = useState("");
+  const [last, setLast] = useState(null);
+  const [sessions, setSessions] = useState([]);
+
+  const tRef = useRef(null);
+  const timersRef = useRef([]);
+
+  useEffect(() => {
+    loadSessions().then(setSessions);
+  }, []);
+
+  // cronómetro
+  useEffect(() => {
+    if (!reading) return;
+    tRef.current = setInterval(() => setElapsed((e) => +(e + 0.1).toFixed(1)), 100);
+    return () => clearInterval(tRef.current);
+  }, [reading]);
+
+  const startChat = () => {
+    const name = student || "lectora/or";
+    const msgs = [
+      `¡Hola ${name}! ¿Por qué elegiste este tema?`,
+      "¿Qué idea te parece más importante hasta ahora?",
+      "¿Alguna palabra difícil? Podés releer esa oración.",
+      "¿Cómo se relaciona esto con tu vida cotidiana?",
+      "¡Bien! Últimos segundos, cerrá con una frase propia.",
+    ];
+    setChat([]);
+    timersRef.current.forEach(clearTimeout);
+    timersRef.current = msgs.map((m, i) => setTimeout(() => setChat((p) => [...p, { id: i + 1, text: m }]), (i + 2) * 2500));
+  };
+  const stopChat = () => { timersRef.current.forEach(clearTimeout); timersRef.current = []; };
+
+  const onStartRead = () => {
+    setPhase("read"); setReading(true); setElapsed(0); setTranscript(""); startChat();
+    // ASR: aquí podés integrar @react-native-voice o un servicio cloud y volcar el resultado a setTranscript
+  };
+  const onStopRead = () => { setReading(false); stopChat(); setPhase("post"); };
+
+  const onSave = async () => {
+    const seconds = elapsed;
+    const words = wordCount(text);
+    const mWpm = Math.round(wpm(words, seconds));
+    const cov = +(coverage(text, transcript) * 100).toFixed(1);
+    const rec = { id: String(Date.now()), created_at: nowISO(), student: student || "Anónima/o", course: course || "—", topic: topic || `${cat} — ${catalog[cat][idx].title}`, seconds, words, wpm: mWpm, coverage: cov, selfRating, notes };
+    await saveSession(rec);
+    setLast(rec);
+    setSessions([rec, ...sessions]);
+    setPhase("results");
+  };
+
+  const stats = useMemo(() => {
+    const arr = sessions;
+    const n = arr.length || 1; const sum = (k) => arr.reduce((a, b) => a + (b[k] || 0), 0);
+    return { total: arr.length, wpm: Math.round(sum("wpm") / n), cov: ((sum("coverage") / n) || 0).toFixed(1), self: Math.round(sum("selfRating") / n) };
+  }, [sessions]);
+
+  const exportJSON = async () => {
+    const data = JSON.stringify(sessions, null, 2);
+    Alert.alert("Exportar", "Copiá los datos desde la consola de desarrollo o agrega expo-file-system para guardar un .json en Descargas.");
+    console.log("SESSIONS_JSON\n", data);
+  };
+
+  const resetAll = async () => {
+    await AsyncStorage.removeItem(STORAGE_KEY);
+    setSessions([]);
+    Alert.alert("Listo", "Se borraron las sesiones guardadas en este dispositivo.");
+  };
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.bg }}>
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+        <Text style={{ fontSize: 24, fontWeight: "800", color: theme.ink }}>📚 ¡A leer en vivo! — RN</Text>
+        <Text style={{ color: theme.mut }}>Simulador de lectura en voz alta con chat, métricas y panel docente. Catálogo: Misiones & cultura.</Text>
+
+        {phase === "setup" && (
+          <Card>
+            <Title>1) Configuración</Title>
+            <View style={{ height: 12 }} />
+            <Input placeholder="Nombre del estudiante" value={student} onChangeText={setStudent} />
+            <View style={{ height: 8 }} />
+            <Input placeholder="Curso / división" value={course} onChangeText={setCourse} />
+            <View style={{ height: 8 }} />
+            <Text style={{ color: theme.mut, marginBottom: 6 }}>Catálogo</Text>
+            <Row>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                {cats.map((c) => (
+                  <TouchableOpacity key={c} onPress={() => { setCat(c); setIdx(0); setTopic(catalog[c][0].title); setText(catalog[c][0].text); }} style={{ paddingVertical: 8, paddingHorizontal: 12, backgroundColor: c === cat ? theme.primary : theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 999, marginRight: 8 }}>
+                    <Text style={{ color: c === cat ? "#fff" : theme.ink, fontWeight: "600" }}>{c}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </Row>
+            <View style={{ height: 8 }} />
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {catalog[cat].map((it, i) => (
+                <TouchableOpacity key={i} onPress={() => { setIdx(i); setTopic(it.title); setText(it.text); }} style={{ paddingVertical: 8, paddingHorizontal: 12, backgroundColor: i === idx ? theme.primary : theme.card, borderWidth: 1, borderColor: theme.border, borderRadius: 999, marginRight: 8 }}>
+                  <Text style={{ color: i === idx ? "#fff" : theme.ink }}>{it.title}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <View style={{ height: 8 }} />
+            <Input placeholder="Tema / interés (editable)" value={topic} onChangeText={setTopic} />
+            <View style={{ height: 8 }} />
+            <Text style={{ color: theme.mut, marginBottom: 6 }}>Texto a leer</Text>
+            <TextInput multiline value={text} onChangeText={setText} placeholder="Pegá o editá el texto…" style={{ borderWidth: 1, borderColor: theme.border, borderRadius: 12, padding: 12, minHeight: 120, textAlignVertical: "top" }} />
+            <Row style={{ marginTop: 8 }}>
+              <Text style={{ color: theme.mut }}>Palabras del texto: {wordCount(text)}</Text>
+              <Button onPress={() => setPhase("pre")} disabled={wordCount(text) < 10}>Ir a Prelectura</Button>
+            </Row>
+            <View style={{ height: 8 }} />
+            <Row>
+              <Button onPress={() => setPhase("dashboard")} tone="muted">Panel docente</Button>
+            </Row>
+          </Card>
+        )}
+
+        {phase === "pre" && (
+          <Card>
+            <Title>Prelectura</Title>
+            <View style={{ height: 12 }} />
+            <Text style={{ color: theme.mut }}>Activación: ¿Qué sabés sobre <Text style={{ fontWeight: "700", color: theme.ink }}>{topic}</Text>?</Text>
+            <Input placeholder="Mi idea previa es…" />
+            <View style={{ height: 8 }} />
+            <Text style={{ color: theme.mut }}>Predicción: ¿de qué creés que trata?</Text>
+            <Input placeholder="Creo que trata de…" />
+            <View style={{ height: 8 }} />
+            <Text style={{ color: theme.mut }}>Vocabulario: anotá dos palabras nuevas o difíciles.</Text>
+            <Input placeholder="Palabra 1, Palabra 2" />
+            <View style={{ height: 12 }} />
+            <Row>
+              <Button onPress={() => setPhase("setup")}>Volver</Button>
+              <Button onPress={onStartRead}>Ir a Lectura en vivo</Button>
+            </Row>
+          </Card>
+        )}
+
+        {phase === "read" && (
+          <Card>
+            <Row>
+              <Title>Lectura en vivo</Title>
+              <Text style={{ color: theme.mut }}>Tiempo: {elapsed.toFixed(1)} s · Palabras: {wordCount(text)}</Text>
+            </Row>
+            <View style={{ height: 8 }} />
+            <Text style={{ lineHeight: 22, color: theme.ink }}>{text}</Text>
+            <View style={{ height: 12 }} />
+            <Title>Chat del público (simulado)</Title>
+            <View style={{ height: 8 }} />
+            {chat.length === 0 ? (
+              <Text style={{ color: theme.mut }}>Los mensajes aparecerán automáticamente mientras leés…</Text>
+            ) : (
+              <View style={{ gap: 6 }}>
+                {chat.map((m) => (
+                  <View key={m.id} style={{ backgroundColor: "#f1f5f9", borderRadius: 12, padding: 8 }}>
+                    <Text style={{ color: theme.ink }}>{m.text}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
+            <View style={{ height: 12 }} />
+            <Text style={{ color: theme.mut }}>Transcripción (opcional / ASR)</Text>
+            <TextInput multiline value={transcript} onChangeText={setTranscript} placeholder="Si activás ASR nativo, volcá aquí el texto capturado…" style={{ borderWidth: 1, borderColor: theme.border, borderRadius: 12, padding: 12, minHeight: 100, textAlignVertical: "top" }} />
+            <View style={{ height: 12 }} />
+            <Row>
+              <Button tone="danger" onPress={onStopRead}>Terminar lectura</Button>
+            </Row>
+          </Card>
+        )}
+
+        {phase === "post" && (
+          <Card>
+            <Title>Postlectura</Title>
+            <View style={{ height: 12 }} />
+            <Text style={{ color: theme.mut }}>Autoevaluación de comprensión (1 a 5)</Text>
+            <Input keyboardType="numeric" value={String(selfRating)} onChangeText={(v) => setSelfRating(Math.max(1, Math.min(5, parseInt(v || "3"))))} />
+            <View style={{ height: 8 }} />
+            <Text style={{ color: theme.mut }}>Comentario para la/el docente (opcional)</Text>
+            <TextInput multiline value={notes} onChangeText={setNotes} placeholder="¿Qué se te hizo fácil o difícil? ¿Qué mejorarías?" style={{ borderWidth: 1, borderColor: theme.border, borderRadius: 12, padding: 12, minHeight: 100, textAlignVertical: "top" }} />
+            <View style={{ height: 12 }} />
+            <Row>
+              <Button onPress={() => { setPhase("read"); setReading(true); startChat(); }}>Volver a leer</Button>
+              <Button onPress={onSave}>Guardar resultados</Button>
+            </Row>
+          </Card>
+        )}
+
+        {phase === "results" && last && (
+          <Card>
+            <Title>Resultados de la sesión</Title>
+            <View style={{ height: 8 }} />
+            <Text>Estudiante: <Text style={{ fontWeight: "700" }}>{last.student}</Text> — {last.course}</Text>
+            <Text>Tema: {last.topic}</Text>
+            <Text>WPM: {last.wpm} — Cobertura: {last.coverage}% — Duración: {last.seconds}s</Text>
+            <Text>Autoevaluación: {last.selfRating}/5</Text>
+            <View style={{ height: 12 }} />
+            <Row>
+              <Button onPress={() => setPhase("setup")}>Nueva sesión</Button>
+              <Button onPress={() => setPhase("dashboard")}>Panel docente</Button>
+            </Row>
+          </Card>
+        )}
+
+        {phase === "dashboard" && (
+          <Card>
+            <Row>
+              <Title>Panel docente</Title>
+              <Button onPress={() => setPhase("setup")}>Volver</Button>
+            </Row>
+            <View style={{ height: 8 }} />
+            <Row>
+              <Text>Sesiones: {stats.total}</Text>
+              <Text>WPM prom.: {stats.wpm}</Text>
+            </Row>
+            <Row>
+              <Text>Cobertura prom.: {stats.cov}%</Text>
+              <Text>Autoeval. prom.: {stats.self}/5</Text>
+            </Row>
+            <View style={{ height: 12 }} />
+            <Button onPress={exportJSON}>Exportar (JSON → consola)</Button>
+            <View style={{ height: 8 }} />
+            <Button tone="danger" onPress={resetAll}>Borrar sesiones</Button>
+            <View style={{ height: 12 }} />
+            <Title>Historial</Title>
+            <FlatList data={sessions} keyExtractor={(it) => it.id} renderItem={({ item }) => (
+              <View style={{ paddingVertical: 8, borderBottomWidth: 1, borderColor: theme.border }}>
+                <Text style={{ fontWeight: "600" }}>{new Date(item.created_at).toLocaleString()}</Text>
+                <Text>{item.student} — {item.course}</Text>
+                <Text>{item.topic}</Text>
+                <Text>{item.seconds}s · {item.words} palabras · {item.wpm} WPM · {item.coverage}%</Text>
+              </View>
+            )} />
+          </Card>
+        )}
+
+        <Text style={{ color: theme.mut, fontSize: 12, marginTop: 8 }}>Nota: Para exportar CSV y archivos, agregá expo-file-system + expo-sharing. Para reconocimiento de voz nativo, integrá react-native-voice o un servicio cloud.
+        </Text>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+/**
+ * ▶ Cómo compilar APK con Expo
+ * 1) npm i -g expo && npx create-expo-app leer-en-vivo-rn
+ * 2) Copiá este App.js y agregá @react-native-async-storage/async-storage
+ *    npm i @react-native-async-storage/async-storage
+ * 3) Ejecutá en Android local: npx expo run:android
+ * 4) Generá APK release:
+ *    cd android && ./gradlew assembleRelease
+ *    El APK queda en android/app/build/outputs/apk/release/app-release.apk
+ *
+ * ▶ ASR (opcional)
+ *    npm i react-native-voice
+ *    Integrá start/stop y volcá los resultados en setTranscript.
+ */
